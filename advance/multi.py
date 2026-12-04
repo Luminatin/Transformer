@@ -1,10 +1,14 @@
 import json
 import numpy as np
+import os
+os.makedirs("results", exist_ok=True)
+summary = {}
+head_rows = []
+inter_rows = []
 
 NUM_HEADS = 4
 D_MODEL = 32
 EPS = 1e-6
-TOLERANCE = 1e-6
 
 def project(X, W_Q, W_K, W_V):
     # 线性投影：检查维度后计算 Q、K、V
@@ -36,7 +40,7 @@ def attention(Q, K, V, causal=False):
     A = softmax_rows(S)
     return A, A @ V
 
-def multi_head_attention(X, W_Q, W_K, W_V, W_O, causal=False):
+def multi_head_attention(X, W_Q, W_K, W_V, W_O, causal=False, key_mask=None):
     batch_size, n, d_model = X.shape
     head_dim = d_model // NUM_HEADS
 
@@ -51,6 +55,13 @@ def multi_head_attention(X, W_Q, W_K, W_V, W_O, causal=False):
     scores = Q @ K.swapaxes(-1, -2) / np.sqrt(head_dim)
     if causal:
         scores = scores + causal_mask(n)
+
+    if key_mask is not None:
+        key_mask = np.asarray(key_mask, dtype=bool)
+        assert key_mask.shape == (batch_size, n), "key_mask 形状必须是 (B, n)"
+        scores = np.where(key_mask[:, None, None, :], scores, -np.inf)
+
+    assert np.isfinite(scores).any(axis=-1).all(), "存在一行所有键都被屏蔽"
 
     A = softmax_rows(scores)  # (batch, head, query, key)
     head_out = A @ V          # (batch, head, token, head_dim)
@@ -69,8 +80,8 @@ def FFN(X, W1, W2):
     # 前馈网络，两个线性层，中间有 ReLU 激活
     return np.maximum(0, X @ W1) @ W2
 
-def transformer_block(X, W_Q, W_K, W_V, W_O, W1, W2, causal=False):
-    A, head_out, O = multi_head_attention(layer_norm(X), W_Q, W_K, W_V, W_O, causal=causal)
+def transformer_block(X, W_Q, W_K, W_V, W_O, W1, W2, causal=False, key_mask=None):
+    A, head_out, O = multi_head_attention(layer_norm(X), W_Q, W_K, W_V, W_O, causal=causal, key_mask=key_mask)
     Y = X + O
     ffn_out = FFN(layer_norm(Y), W1, W2)
     Z = Y + ffn_out
@@ -82,12 +93,6 @@ def sinusoidal_position_encoding(n, d_model):
     dims = np.arange(d_model)               # (d_model,)
     angles = positions / (10000.0 ** (2 * (dims // 2) / d_model))
     return np.where(dims % 2 == 0, np.sin(angles), np.cos(angles))
-
-def show(name, M):
-    # 打印名称、形状与数值
-    print(name, "shape =", M.shape)
-    print(np.round(M, 6))
-    print()
 
 with open("data.json", "r", encoding="utf-8") as f:
     data = json.load(f)
@@ -113,11 +118,20 @@ for n in (1, 2, 8):
         A, head_out, Y, Z = transformer_block(
             X_n, W_Q, W_K, W_V, W_O, W1, W2, causal=causal
         )
-        if causal:
-            row, col = np.triu_indices(n, k=1)
 
-        A_ref, O_ref = attention(q0, k0, v0, causal=causal)
+        assert np.allclose(A.sum(-1), 1.0, atol=1e-12), "行和必须为 1"
+        assert (A >= 0).all(), "权重不能为负"
+        if causal:
+            future = np.triu(np.ones((n, n), dtype=bool), k=1)
+            assert not np.any(A[..., future]), "屏蔽位必须为 0"
+
+        _, O_ref = attention(q0, k0, v0, causal=causal)
         head_error = np.max(np.abs(head_out[0, 0] - O_ref))
+
+        assert head_error < 1e-12, f"n={n}, causal={causal}: 多头与单头不一致"
+
+        summary[f"head_err_n{n}_causal{int(causal)}"] = float(head_error)
+        head_rows.append((n, "是" if causal else "否", float(head_error)))
 
         print(
             f"n={n}, causal={causal}, A={A.shape}, head_out={head_out.shape}, "
@@ -125,6 +139,29 @@ for n in (1, 2, 8):
         )
         if n == 2:
             print(np.round(A[0, 0], 6))
+
+n = 8
+X8 = X[:, :n, :]
+P8 = sinusoidal_position_encoding(n, D_MODEL)
+Xn = X[:, :n, :] + P8[None, :, :]
+Xln = layer_norm(Xn)
+Q8, K8, V8 = project(Xln, W_Q, W_K, W_V)
+split = lambda M: M.reshape(2, n, NUM_HEADS, head_dim).transpose(0, 2, 1, 3)
+Qh, Kh, Vh = split(Q8), split(K8), split(V8)
+S8 = Qh @ Kh.swapaxes(-1, -2) / np.sqrt(head_dim)
+A8, head8, Y8, Z8 = transformer_block(Xn, W_Q, W_K, W_V, W_O, W1, W2, causal=True)
+ffn_h = np.maximum(0, layer_norm(Y8) @ W1)
+
+rows = [
+    ("输入 X", X8.shape), ("PE", P8.shape), ("X+PE", Xn.shape),
+    ("LN(X)", Xln.shape), ("Q/K/V 分头", Qh.shape), ("S", S8.shape),
+    ("A", A8.shape), ("head_out", head8.shape),
+    ("拼接", head8.transpose(0, 2, 1, 3).reshape(2, n, D_MODEL).shape),
+    ("O", Y8.shape), ("Y", Y8.shape), ("LN(Y)", layer_norm(Y8).shape),
+    ("FFN 隐层", ffn_h.shape), ("Z", Z8.shape),
+]
+for name, shape in rows:
+    print(f"{name:<12} {tuple(shape)}")
 
 content = X[:, :8, :]
 P = sinusoidal_position_encoding(8, D_MODEL)[None, :, :]
@@ -145,6 +182,8 @@ for use_position in (False, True):
     )
     error = np.max(np.abs(shuffled - original[:, perm, :]))
     print(f"重排实验 use_position={use_position}, 最大误差={error:.6e}")
+    summary[f"perm_pos{int(use_position)}"] = float(error)
+    inter_rows.append(("重排内容", "有位置" if use_position else "无位置", float(error)))
 
 # 实验二：固定位置编码，只改后四个 token，比较前四个输出。
 cut = 4
@@ -156,3 +195,26 @@ for causal in (True, False):
     modified = block_output(changed, use_position=True, causal=causal)
     error = np.max(np.abs(modified[:, :cut, :] - original[:, :cut, :]))
     print(f"未来干预 causal={causal}, 前四个位置最大误差={error:.6e}")
+    summary[f"future_causal{int(causal)}"] = float(error)
+    inter_rows.append(("只改第 5–8 个 token",
+                       "因果掩码开" if causal else "因果掩码关", float(error)))
+
+with open("results/tables.md", "w", encoding="utf-8") as f:
+    f.write("# 实验结果\n\n## 表 1 张量形状（n=8）\n\n")
+    f.write("| 张量 | 形状 |\n| --- | --- |\n")
+    for name, shape in rows:
+        f.write(f"| {name} | {tuple(shape)} |\n")
+
+    f.write("\n## 表 2 逐头对照\n\n")
+    f.write("| n | 因果掩码 | 最大绝对误差 |\n| --- | --- | --- |\n")
+    for n_, c, e in head_rows:
+        f.write(f"| {n_} | {c} | {e:.3e} |\n")
+
+    f.write("\n## 表 3 干预实验\n\n")
+    f.write("| 干预 | 条件 | 数值 |\n| --- | --- | --- |\n")
+    for name, cond, e in inter_rows:
+        f.write(f"| {name} | {cond} | {e:.3e} |\n")
+
+    f.write("\n## 汇总\n\n")
+    for k, v in summary.items():
+        f.write(f"- `{k}` = {v:.6e}\n")
