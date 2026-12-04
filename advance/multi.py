@@ -3,6 +3,7 @@ import numpy as np
 
 NUM_HEADS = 4
 D_MODEL = 32
+EPS = 1e-6
 TOLERANCE = 1e-6
 
 def project(X, W_Q, W_K, W_V):
@@ -59,7 +60,7 @@ def multi_head_attention(X, W_Q, W_K, W_V, W_O, causal=False):
     O = combined @ W_O
     return A, head_out, O
 
-def layer_norm(X, eps=TOLERANCE):
+def layer_norm(X, eps=EPS):
     mean = X.mean(axis=-1, keepdims=True)
     var = X.var(axis=-1, keepdims=True)
     return (X - mean) / np.sqrt(var + eps)
