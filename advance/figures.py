@@ -71,7 +71,7 @@ def bad_color_cmap():
         cmap = matplotlib.colormaps["viridis"].copy()
     except AttributeError:              # 老版本 matplotlib
         cmap = plt.cm.get_cmap("viridis").copy()
-    cmap.set_bad("#d1d5db")
+    cmap.set_bad("#1f2937")
     return cmap
 
 
