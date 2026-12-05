@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""绘制两张图：4 头注意力热力图 + 正弦位置编码图。
+"""绘制三张图：4 头注意力热力图、正弦位置编码图、可见性矩阵。
 
 单独文件，不污染 transformer.py：
     python advance/figures.py
 输出：
     figures/attention_heads.png
     figures/position_encoding.png
+    figures/visibility.png
 
 依赖：numpy、matplotlib。
 """
@@ -71,7 +72,7 @@ def bad_color_cmap():
         cmap = matplotlib.colormaps["viridis"].copy()
     except AttributeError:              # 老版本 matplotlib
         cmap = plt.cm.get_cmap("viridis").copy()
-    cmap.set_bad("#e5e7eb")
+    cmap.set_bad("#1f2937")
     return cmap
 
 
@@ -129,6 +130,43 @@ def draw_position_encoding(path, n_pos=64):
     plt.close(fig)
 
 
+def draw_visibility(path, n=8):
+    """可见性矩阵：谁能看谁。1 = 允许，0 = 被遮。
+
+    注意：这是注意力层面的掩码；MLM 的 [MASK] 是输入层面的遮挡，不是这个。
+    """
+    full = np.ones((n, n))
+    causal = np.tril(np.ones((n, n)))          # 含对角线：可以看自己
+
+    # 自检：因果矩阵的严格上三角必须全 0
+    assert np.all(causal[np.triu_indices(n, 1)] == 0)
+    assert np.all(np.diag(causal) == 1)
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.4), constrained_layout=True)
+    for ax, M, title in ((axes[0], full, "bidirectional (BERT-like)"),
+                         (axes[1], causal, "causal (GPT-like)")):
+        ax.imshow(M, cmap="Blues", vmin=0, vmax=1, interpolation="nearest")
+        ax.set_title(title, fontsize=12)
+        ax.set_xlabel("key j")
+        ax.set_ylabel("query i")
+        ax.set_xticks(range(n))
+        ax.set_yticks(range(n))
+        for i in range(n):
+            for j in range(n):
+                ax.text(j, i, "1" if M[i, j] else "0", ha="center", va="center",
+                        fontsize=8, color="black" if M[i, j] else "#9ca3af")
+
+    fig.suptitle("Visibility: which keys each query may attend to", fontsize=13)
+    note = ("attention-level mask; MLM's [MASK] is an input-level hole, "
+            "not a mask")
+    if hasattr(fig, "supxlabel"):          # matplotlib >= 3.4
+        fig.supxlabel(note, fontsize=9, color="#6b7280")
+    else:
+        fig.text(0.5, 0.02, note, ha="center", fontsize=9, color="#6b7280")
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
 def main():
     os.makedirs(FIG_DIR, exist_ok=True)
     X, W = load()
@@ -150,8 +188,12 @@ def main():
     p2 = os.path.join(FIG_DIR, "position_encoding.png")
     draw_position_encoding(p2)
 
+    p3 = os.path.join(FIG_DIR, "visibility.png")
+    draw_visibility(p3)
+
     print(f"已保存 {p1}")
     print(f"已保存 {p2}")
+    print(f"已保存 {p3}")
     print(f"A 范围 [{min(A_free.min(), A_causal.min()):.2e}, {vmax:.3f}]；"
           f"8 个面板的数据与 A 逐位一致。")
 
