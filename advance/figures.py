@@ -52,7 +52,7 @@ def load():
 
 def check_maps(A, causal, tag):
     """画图前先校验：行和、非负、屏蔽位严格 0。"""
-    assert np.allclose(A.sum(-1), 1.0, atol=1e-12), f"{tag}: 行和必须为 1"
+    assert np.allclose(A.sum(-1), 1.0, atol=1e-12, rtol=0), f"{tag}: 行和必须为 1"
     assert (A >= 0).all(), f"{tag}: 权重不能为负"
     if causal:
         fut = np.triu(np.ones((N, N), dtype=bool), k=1)
