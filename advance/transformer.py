@@ -9,6 +9,7 @@ inter_rows = []
 NUM_HEADS = 4
 D_MODEL = 32
 EPS = 1e-6
+TOLERANCE = 1e-12
 
 def project(X, W_Q, W_K, W_V):
     # 线性投影：检查维度后计算 Q、K、V
@@ -121,7 +122,7 @@ if __name__ == "__main__":
                 X_n, W_Q, W_K, W_V, W_O, W1, W2, causal=causal
             )
 
-            assert np.allclose(A.sum(-1), 1.0, atol=1e-12), "行和必须为 1"
+            assert np.allclose(A.sum(-1), 1.0, atol=TOLERANCE), "行和必须为 1"
             assert (A >= 0).all(), "权重不能为负"
             if causal:
                 future = np.triu(np.ones((n, n), dtype=bool), k=1)
@@ -129,8 +130,7 @@ if __name__ == "__main__":
 
             _, O_ref = attention(q0, k0, v0, causal=causal)
             head_error = np.max(np.abs(head_out[0, 0] - O_ref))
-
-            assert head_error < 1e-12, f"n={n}, causal={causal}: 多头与单头不一致"
+            assert head_error < TOLERANCE, f"n={n}, causal={causal}: 多头与单头不一致"
 
             summary[f"head_err_n{n}_causal{int(causal)}"] = float(head_error)
             head_rows.append((n, "是" if causal else "否", float(head_error)))
